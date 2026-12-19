@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.*cache/
+.venv/
+venv/
+.env
+dist/
+build/
+*.egg-info/
+archive_data/
+OPEN_EMAILS.html
+output/
+test-results/
+node_modules/

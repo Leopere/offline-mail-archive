@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src file: 'unsafe-inline'; style-src 'unsafe-inline'"
+  />
+  <title>Mail</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #eff4fa;
+      color: #162e46;
+      font: 15px/1.5 system-ui;
+    }
+    header,
+    main {
+      display: grid;
+      grid-template-columns: clamp(180px, 21vw, 290px) 1fr;
+      gap: 18px;
+      padding: 16px 3vw;
+    }
+    header {
+      align-items: center;
+      background: #153653;
+      color: white;
+    }
+    h1 {
+      font-size: 19px;
+      overflow-wrap: anywhere;
+    }
+    input,
+    select,
+    button {
+      font: inherit;
+      color: inherit;
+      border: 0;
+      background: white;
+      padding: 9px 13px;
+      border-radius: 9px;
+      cursor: pointer;
+    }
+    input {
+      cursor: text;
+    }
+    #q {
+      width: min(100%, 840px);
+      font-size: 17px;
+      color: #143650;
+      padding: 14px 20px;
+    }
+    aside button {
+      display: block;
+      text-align: left;
+      background: transparent;
+      width: 100%;
+      overflow-wrap: anywhere;
+    }
+    button:hover,
+    aside .active {
+      background: #d7e7fc;
+      color: #064e98;
+    }
+    aside .active {
+      font-weight: 700;
+    }
+    small {
+      color: #52677c;
+    }
+    section {
+      min-width: 0;
+    }
+    nav {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    #list,
+    article {
+      background: white;
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .row {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 25% 1fr auto;
+      gap: 16px;
+      text-align: left;
+      border-radius: 0;
+      border-bottom: 1px solid #e2eaf1;
+      padding: 15px;
+    }
+    .row > * {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    article,
+    h3 {
+      padding: 16px 24px;
+      overflow-wrap: anywhere;
+    }
+    article button,
+    #more {
+      background: #e4efff;
+    }
+    pre {
+      font: inherit;
+      white-space: pre-wrap;
+      margin: 32px 0;
+    }
+    a {
+      display: inline-block;
+      padding: 12px;
+      color: #125596;
+    }
+    @media (max-width: 760px) {
+      header,
+      main {
+        display: block;
+      }
+      aside {
+        display: flex;
+        overflow: auto;
+        margin-bottom: 14px;
+      }
+      aside button {
+        white-space: nowrap;
+      }
+      .row {
+        display: block;
+      }
+      .row > * {
+        display: block;
+      }
+    }
+  </style>
+  <header>
+    <h1 id="title">Mail</h1>
+    <input
+      type="search"
+      id="q"
+      placeholder='Search mail or use "exact phrases"'
+      aria-label="Search mail"
+    />
+  </header>
+  <main>
+    <aside id="boxes"></aside>
+    <section>
+      <nav>
+        <label>From <input type="date" id="start" /></label
+        ><label>To <input type="date" id="end" /></label>
+        <label><input type="checkbox" id="has" /> Attachments</label>
+        <select id="sort" aria-label="Sort">
+          <option>Newest</option>
+          <option>Oldest</option>
+          <option>Best match</option>
+        </select>
+      </nav>
+      <p id="status" role="status">Loading mail…</p>
+      <div id="list"></div>
+      <article hidden id="reader"></article>
+    </section>
+  </main>
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id),
+      data = { index: [], text: [], vectors: [] },
+      list = $("list"),
+      reader = $("reader"),
+      sort = $("sort");
+    let folder = null,
+      vocab,
+      table,
+      lengths,
+      averages,
+      opened;
+    function node(tag, text, cls = "") {
+      const n = document.createElement(tag);
+      n.textContent = text;
+      n.className = cls;
+      return n;
+    }
+    function unpack(blob) {
+      const raw = atob(blob.values);
+      return Float32Array.from(
+        raw,
+        (c) => ((c.charCodeAt(0) << 24) >> 24) * blob.scale,
+      );
+    }
+    function normalize(v) {
+      const length = Math.hypot(...v) || 1;
+      return v.map((x) => x / length);
+    }
+    window.__OMA = (key, value) => {
+      if (key === "model") {
+        vocab = new Map(value.words.map((w, i) => [w, i]));
+        table = unpack(value);
+      } else if (key === "vectors") {
+        const v = unpack(value);
+        for (let i = 0; i < v.length; i += 64)
+          data.vectors.push(normalize(v.slice(i, i + 64)));
+      } else if (["index", "text"].includes(key)) data[key].push(...value);
+      else data[key] = value;
+    };
+    function load(path) {
+      return new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = "archive_data/" + path + ".js";
+        s.onload = resolve;
+        s.onerror = reject;
+        document.head.append(s);
+      });
+    }
+    const words = (s) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+    function embed(tokens) {
+      if (!vocab) return null;
+      const sum = new Float32Array(64);
+      let count = 0;
+      for (const token of tokens) {
+        const i = vocab.get(token);
+        if (i === undefined) continue;
+        count++;
+        for (let j = 0; j < 64; j++) sum[j] += table[i * 64 + j];
+      }
+      return count ? normalize(sum.map((x) => x / count)) : null;
+    }
+    const fields = (m) => [
+      m.subject.toLowerCase(),
+      (m.sender + " " + m.to).toLowerCase(),
+      data.text[m.id],
+    ];
+    function eligible(m) {
+      const day = m.date.slice(0, 10);
+      return (
+        (!folder || m.folders.includes(folder)) &&
+        (!$("has").checked || m.files.length) &&
+        (!$("start").value || day >= $("start").value) &&
+        (!$("end").value || (day && day <= $("end").value))
+      );
+    }
+    function rank(query) {
+      const phrases = Array.from(query.matchAll(/"([^"]+)"/g), (m) => m[1]);
+      const terms = [...new Set(words(query))];
+      const vector = embed(terms);
+      const candidates = [],
+        df = terms.map(() => 0);
+      for (const m of data.index) {
+        if (!eligible(m)) continue;
+        const values = fields(m);
+        if (!phrases.every((p) => values.some((v) => v.includes(p)))) continue;
+        const tf = terms.map(() => 0);
+        if (terms.length)
+          values.forEach((value, j) => {
+            if (!terms.some((t) => value.includes(t))) return;
+            const tokens = words(value);
+            const denominator = 0.25 + (0.75 * lengths[m.id][j]) / averages[j];
+            for (const t of tokens) {
+              const i = terms.indexOf(t);
+              if (i >= 0) tf[i] += [4, 2, 1][j] / denominator;
+            }
+          });
+        tf.forEach((f, i) => {
+          if (f) df[i]++;
+        });
+        const cosine = vector
+          ? vector.reduce((s, x, j) => s + x * data.vectors[m.id][j], 0)
+          : 0;
+        candidates.push({ m, tf, cosine, score: 0, bm: 0 });
+      }
+      for (const item of candidates) {
+        item.bm = item.tf.reduce(
+          (sum, f, i) =>
+            sum +
+            (Math.log(1 + (candidates.length - df[i] + 0.5) / (df[i] + 0.5)) *
+              2.2 *
+              f) /
+              (1.2 + f),
+          0,
+        );
+      }
+      const lexical = candidates.filter(
+        (x) => x.bm || phrases.length || !query,
+      );
+      const semantic = candidates.filter((x) => x.cosine >= 0.34);
+      for (const [group, key] of [
+        [lexical, "bm"],
+        [semantic, "cosine"],
+      ]) {
+        group
+          .sort((a, b) => b[key] - a[key])
+          .forEach((x, i) => (x.score += 1 / (61 + i)));
+      }
+      const order = (a, b) =>
+        sort.value === "Best match"
+          ? b.score - a.score
+          : (sort.value === "Newest" ? -1 : 1) *
+            ((a.m.stamp ?? -Infinity) - (b.m.stamp ?? -Infinity));
+      const hits = new Set(lexical);
+      return [
+        lexical.sort(order),
+        semantic.filter((x) => !hits.has(x)).sort(order),
+      ];
+    }
+    const suffix = (i) => String(i).padStart(3, "0");
+    async function read(m) {
+      opened = m.id;
+      const key = suffix(Math.floor(m.id / data.meta.size));
+      if (!data[key]) await load("chunks/chunk_" + key);
+      if (opened !== m.id) return;
+      const back = node("button", "← Back");
+      back.onclick = () => {
+        reader.hidden = true;
+        list.hidden = false;
+      };
+      reader.replaceChildren(
+        back,
+        node("h2", m.subject),
+        node("strong", m.sender),
+        node("div", "To " + m.to),
+        node("small", m.date),
+        node("pre", data[key][m.id % data.meta.size]),
+      );
+      function link(label, url) {
+        const a = node("a", label);
+        a.download = label;
+        a.href = "archive_data/" + url;
+        reader.append(a);
+      }
+      for (const name of m.files)
+        link(name, "attachments/" + m.id + "/" + encodeURIComponent(name));
+      if (data.meta.originals)
+        link("Original.eml", "originals/" + m.id + ".eml");
+      reader.hidden = false;
+      list.hidden = true;
+      back.focus();
+    }
+    function render() {
+      opened = null;
+      reader.hidden = true;
+      list.hidden = false;
+      list.replaceChildren();
+      const [lex, similar] = rank($("q").value.trim().toLowerCase());
+      const all = lex.concat(similar);
+      $("status").textContent =
+        all.length +
+        " messages · " +
+        data.meta.tz +
+        (vocab ? " · Hybrid search" : " · BM25");
+      let offset = 0;
+      function page() {
+        for (const { m } of all.slice(offset, offset + 100)) {
+          if (offset++ === lex.length)
+            list.append(node("h3", "Similar emails"));
+          const b = node("button", "", "row"),
+            summary = node("span", "");
+          summary.append(
+            node("strong", m.subject),
+            node("small", " — " + m.snippet),
+          );
+          b.append(
+            node("b", m.sender),
+            summary,
+            node(
+              "small",
+              (m.files.length ? "📎 " : "") +
+                (m.date.slice(0, 10) || "Undated"),
+            ),
+          );
+          b.onclick = () => read(m);
+          list.append(b);
+        }
+        if (offset < all.length) {
+          const more = node("button", "Show more");
+          more.id = "more";
+          more.onclick = () => {
+            more.remove();
+            page();
+          };
+          list.append(more);
+        }
+      }
+      page();
+    }
+    async function init() {
+      await load("meta");
+      const meta = data.meta;
+      document.title = $("title").textContent = meta.title;
+      await load("folders");
+      if (meta.semantic) await load("semantic_vocab");
+      for (let i = 0; i < Math.ceil(meta.count / meta.size); i++) {
+        await Promise.all(
+          (meta.semantic
+            ? ["index", "text", "semantic_vecs"]
+            : ["index", "text"]
+          ).map((k) => load(k + "_" + suffix(i))),
+        );
+      }
+      lengths = data.index.map((m) => fields(m).map((f) => words(f).length));
+      averages = [0, 1, 2].map(
+        (j) => lengths.reduce((s, v) => s + v[j], 0) / meta.count || 1,
+      );
+      for (const name of [null, ...data.folders]) {
+        const b = node("button", name || "All mail", name ? "" : "active");
+        b.onclick = () => {
+          document.querySelector(".active").className = "";
+          b.className = "active";
+          folder = name;
+          render();
+        };
+        $("boxes").append(b);
+      }
+      let timer;
+      $("q").oninput = () => {
+        sort.value = $("q").value.trim() ? "Best match" : "Newest";
+        clearTimeout(timer);
+        timer = setTimeout(render, 120);
+      };
+      document.querySelector("nav").onchange = render;
+      render();
+    }
+    init().catch(() => {
+      $("status").textContent =
+        "Cannot load archive. Check the archive_data folder.";
+    });
+  </script>
+</html>

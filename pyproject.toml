@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "offline-mail-archive"
+version = "0.1.0"
+requires-python = ">=3.10"
+readme = "README.md"
+license = {file = "LICENSE"}
+
+[project.optional-dependencies]
+semantic = ["numpy", "safetensors"]
+
+[project.scripts]
+offline-mail-archive = "oma.build:main"
+
+[tool.setuptools.package-data]
+oma = ["*.html"]
